@@ -1,0 +1,76 @@
+#pragma kernel DepthTest
+
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+// C#側の構造体とサイズを合わせる
+struct ProceduralParam
+{
+    float3 WorldPosition;    // 表示座標
+    float2 ScreenPosition;   // スクリーン上の座標
+    float4 Color;            // 色
+    float Depth;             // 奥行きの値
+    int IsVisible;           // 可視状態
+    int IsInScreen;          // スクリーン内の判定
+};
+
+// SetComputeIntParamで渡されている
+int _ObjectCount;
+
+// 入出力バッファ
+RWStructuredBuffer<ProceduralParam> _ObjectParamBuffer;
+
+// DepthTexture
+Texture2D<float> _DepthTexture;
+SamplerState sampler_DepthTexture;
+
+// 実行メイン
+[numthreads(32, 1, 1)]  // 32スレッドで並列処理
+void DepthTest(uint3 id : SV_DispatchThreadID) // id.xがオブジェクトのインデックス
+{
+    if (id.x >= _ObjectCount) return; // 余分スレッドがバッファ範囲外を書かないように即リターン
+    ProceduralParam param = _ObjectParamBuffer[id.x];
+
+    // 画面外のオブジェクトは処理しない
+    if (param.IsInScreen == 0)
+    {
+        param.IsVisible = 0;
+        _ObjectParamBuffer[id.x] = param;
+        return;
+    }
+
+    // デプステクスチャのサイズを取得
+    uint2 depthTextureSize;
+    _DepthTexture.GetDimensions(depthTextureSize.x, depthTextureSize.y);
+
+    // スクリーン座標をUVに変換
+    float2 uv = param.ScreenPosition / float2(depthTextureSize);
+
+    // UV座標が有効範囲内か
+    if (uv.x < 0 || uv.x > 1 || uv.y < 0 || uv.y > 1)
+    {
+        // じゃなかったら描画しない
+        param.IsVisible = 0;
+        _ObjectParamBuffer[id.x] = param;
+        return;
+    }
+
+    // 深度テクスチャから深度値をサンプリング
+    float sceneDepth = _DepthTexture.SampleLevel(sampler_DepthTexture, uv, 0).r;
+    float sceneEye = LinearEyeDepth(sceneDepth, _ZBufferParams); // カメラ空間座標に正規化
+    
+    // 深度比較
+    // param.Depthはカメラ空間のZ(奥がプラス
+    bool isOccluded = param.Depth > (sceneEye + 0.0001); // 少しバイアスをかける
+    if (isOccluded)
+    {
+        // 遮蔽されている
+        param.Color = float4(1,0,1,1);
+    }
+    else
+    {
+        param.Color = float4(1,1,1,1); 
+    }
+
+    _ObjectParamBuffer[id.x] = param;
+}
+
